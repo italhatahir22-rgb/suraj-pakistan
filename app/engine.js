@@ -10,7 +10,7 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
 /* ---------- prices and rules (editable on the "Models and data" page) ---------- */
 const DEFAULTS = {
-  buyback: 8.13, adj: 5.53, gst: 18, duty: 1.5,
+  buyback: 8.13, buybackOld: 25.32, adj: 5.53, gst: 18, duty: 1.5,
   panel: 42, batteryKwh: 50000, hybridPerKw: 12000, bessKwh: 48000,
   tariffGrowth: 6, discount: 14, degradation: 0.5, omPct: 1, soiling: 5, batteryYears: 12, inverterYears: 12,
   diesel: 120, gridCO2: 0.40, panelW: 585, panelM2: 2.58
@@ -75,6 +75,44 @@ function homeLoad(c, winterUnits, summerUnits, shape, acUse) {
   for (let i = 0; i < 8760; i++) out[i] += k * cool[i];
   return out;
 }
+/* every month's units entered: build the year from them, then scale each month to match */
+function homeLoadMonths(c, units, shape, acUse) {
+  const win = Math.min(...units), sum3 = (units[5] + units[6] + units[7]) / 3, out = homeLoad(c, win, Math.max(win, sum3), shape, acUse), m = monthly(out);
+  for (let i = 0; i < 8760; i++) { const k = MONTH_OF_DAY[(i / 24) | 0]; out[i] *= m[k] > 0 ? units[k] / m[k] : 0; } return out;
+}
+/* a district or any point: hourly weather from the nearest measured city, shifted month by month to the local sunlight and heat of its map square */
+function makePlace(base, tile, baseTile, info) {
+  loadCity(base); const r = tile[4].map((v, m) => baseTile[4][m] > 0 ? v / baseTile[4][m] : 1), dT = tile[6].map((v, m) => v - baseTile[6][m]), G = new Float32Array(8760), D = new Float32Array(8760), T = new Float32Array(8760);
+  for (let i = 0; i < 8760; i++) { const m = MONTH_OF_DAY[(i / 24) | 0]; G[i] = Math.min(1100, base.G[i] * r[m]); D[i] = Math.min(1050, base.D[i] * r[m]); T[i] = base.T[i] + dT[m]; }
+  const dA = (tile[7] - baseTile[7]) || 0, H = Float32Array.from(base.H, x => x + dA), lat = info.lat;
+  const p = { ...base, ...info, G, D, T, C: base.C, R: base.R, H, tilt: Math.round(clamp(base.tilt + (lat - base.lat) * .9, 10, 40)), hot_thr: base.hot_thr + dA, tmax_rec: tile[5], base: base.name };
+  p.yield25 = Math.round(base.yield25 * sum(pvYear(p, p.tilt, 180, 5)) / Math.max(1, sum(pvYear(base, base.tilt, 180, 5)))); return p;
+}
+/* any point on Earth from a year of Open-Meteo weather (hours in Pakistan time, so the sun maths matches) */
+function placeFromWeather(w, info) {
+  const n = 8760, f = (a, d) => Float32Array.from({ length: n }, (_, i) => a[i] == null ? d : a[i]);
+  const p = { ...info, G: f(w.shortwave_radiation, 0), D: f(w.direct_normal_irradiance, 0), T: f(w.temperature_2m, 20), C: Uint8Array.from(f(w.cloud_cover, 0)), R: Uint8Array.from(f(w.relative_humidity_2m, 50)), clim: 1, p90: .96, elev: info.elev || 0, hot_thr: 99, tmax_rec: Math.max(...f(w.temperature_2m, 0)) };
+  p.H = new Float32Array(365 * 25); let best = 0, bt = 20; for (let t = 10; t <= 40; t += 2) { const y = sum(pvYear(p, t, info.lat < 0 ? 0 : 180, 5)); if (y > best) { best = y; bt = t; } } p.tilt = bt; p.yield25 = Math.round(best); return p;
+}
+/* ---------- solar tube-wells ---------- */
+/* approximate crop water need in central Punjab, mm per month, Jan to Dec (FAO-56 style, before rain) */
+const CROPS = {
+  wheat: { name: 'Wheat (Nov to Apr)', mm: [55, 80, 120, 90, 0, 0, 0, 0, 0, 0, 30, 45] },
+  rice: { name: 'Rice (Jun to Oct)', mm: [0, 0, 0, 0, 0, 250, 300, 280, 230, 90, 0, 0] },
+  cotton: { name: 'Cotton (May to Oct)', mm: [0, 0, 0, 0, 80, 160, 200, 190, 140, 60, 0, 0] },
+  cane: { name: 'Sugarcane (all year)', mm: [40, 55, 100, 150, 200, 220, 200, 180, 150, 110, 60, 40] },
+  maize: { name: 'Maize (Jul to Oct)', mm: [0, 0, 0, 0, 0, 0, 120, 150, 130, 60, 0, 0] },
+  orchard: { name: 'Orchard, citrus or mango', mm: [50, 60, 90, 120, 150, 160, 140, 130, 120, 90, 60, 50] },
+  fodder: { name: 'Fodder, berseem (Nov to Apr)', mm: [60, 90, 130, 110, 0, 0, 0, 0, 0, 0, 50, 50] }
+};
+/* pumping energy: water lifted through the total head, at a wire-to-water efficiency */
+function tubewell(q) {
+  const { acres, crop, share, depthFt, eff, pv1 } = q, m3 = CROPS[crop].mm.map(v => v / 1000 * acres * 4047 * share / .7),           // 70% of pumped water reaches the roots
+    head = depthFt * .3048 * 1.15 + 6, kwh = m3.map(v => v * 1000 * 9.81 * head / 3.6e6 / (eff || .45)), pvM = monthly(pv1).map((v, i) => v / DAYS[i]);
+  const need = kwh.map((v, i) => v / DAYS[i]), kw = Math.max(...need.map((v, i) => v / Math.max(pvM[i], .1))), hrs = need.map((v, i) => v > 0 ? v / Math.max(kw, .1) : 0);
+  const peakFlow = Math.max(...m3.map((v, i) => v / DAYS[i])) / 7;                      // m3 per hour over about 7 good sun hours
+  return { m3, head, kwh, need, kw: Math.ceil(kw * 2) / 2, hrs, pumpKw: Math.ceil(peakFlow * 1000 * 9.81 * head / 3.6e6 / (eff || .45) * 2) / 2, total: sum(kwh), water: sum(m3) };
+}
 /* cooling units per degree for the same home, used for a single forecast day */
 function coolFactor(c, winterUnits, summerUnits, acUse) { loadCity(c); const use = acUse || AC_USE; let j = 0; for (let i = 151 * 24; i < 243 * 24; i++) j += coolNeed(c.T[i], c.R[i]) * use[i % 24]; return j > 0 ? Math.max(0, summerUnits - winterUnits) * 3 / j : 0; }
 const SHIFTS = {
@@ -83,7 +121,13 @@ const SHIFTS = {
   full: { name: 'Round the clock', f: () => 1 },
   shop: { name: 'Shop or office, 10am to 9pm', f: h => h >= 10 && h < 21 ? 1 : .10 },
   cold: { name: 'Cold storage', f: h => .8 + .25 * Math.sin((h - 8) / 24 * 2 * Math.PI) },
-  pump: { name: 'Tube-well, 8am to 4pm', f: h => h >= 8 && h < 16 ? 1 : .02 }
+  pump: { name: 'Tube-well, 8am to 4pm', f: h => h >= 8 && h < 16 ? 1 : .02 },
+  school: { name: 'School, 7:30am to 2pm', f: h => h >= 7 && h < 14 ? 1 : h >= 14 && h < 16 ? .35 : .06 },
+  hospital: { name: 'Hospital, busiest by day', f: h => .62 + .38 * (h >= 8 && h < 20 ? 1 : 0) },
+  mosque: { name: 'Mosque, five prayers', f: h => [5, 13, 16, 18, 20].includes(h) ? 1 : [6, 14, 19, 21].includes(h) ? .5 : .08 },
+  office: { name: 'Office, 9am to 5pm', f: h => h >= 9 && h < 17 ? 1 : h >= 8 && h < 19 ? .4 : .08 },
+  tower: { name: 'Telecom tower, steady', f: () => 1 },
+  society: { name: 'Housing society, homes and street lights', f: h => [.62,.55,.52,.5,.5,.55,.68,.7,.62,.58,.58,.6,.65,.7,.72,.72,.75,.85,1,1,.98,.9,.8,.7][h] }
 };
 function bizLoad(c, unitsMonth, shift, sundayOff, seasonal) {
   loadCity(c); const out = new Float32Array(8760), f = SHIFTS[shift].f; let s = 0;
@@ -123,9 +167,9 @@ function bizBill(off, peak, maxKw, sanctioned, key, A, reclaim) {
   return (v * (1 + A.duty / 100) + t.fixedCons + t.fixedKw * Math.max(maxKw, .25 * sanctioned)) * (1 + (reclaim ? 0 : A.gst) / 100);
 }
 function yearBill(r, kind, A, o) {
-  const m = []; for (let i = 0; i < 12; i++) { const imp = r.impPeak[i] + r.impOff[i];
+  if (o.noBill) return new Array(12).fill(0); const m = []; for (let i = 0; i < 12; i++) { const imp = r.impPeak[i] + r.impOff[i];
     const b = kind === 'home' ? homeBill(imp, r.impPeak[i], o.sanctioned, A, o.sanctioned >= 5, o.prot) : bizBill(r.impOff[i], r.impPeak[i], r.max[i], o.sanctioned, o.tariff, A, o.reclaim);
-    m.push(b - (o.exportOk ? r.exp[i] * A.buyback : 0)); } return m;
+    const bb = o.buyback ?? A.buyback; m.push((o.flat ? imp * o.flat : b) - (o.exportOk ? r.exp[i] * bb : 0)); } return m;
 }
 /* ---------- cost of a system ---------- */
 const curve = (x, pts) => { if (x <= pts[0][0]) return pts[0][1]; for (let i = 1; i < pts.length; i++) if (x <= pts[i][0]) { const [a, b] = [pts[i-1], pts[i]]; return a[1] + (b[1] - a[1]) * Math.log(x / a[0]) / Math.log(b[0] / a[0]); } return pts[pts.length-1][1]; };
@@ -221,25 +265,25 @@ const norm = a => { const s = sum(a); return a.map(v => v / s); };
 function logistic(now, end, y, n) { const L = x => Math.log(x / (1 - x)), a = L(clamp(now, .002, .998)), b = L(clamp(end, .002, .998)), z = a + (b - a) * y / n; return 1 / (1 + Math.exp(-z)); }
 /* each run: draws a real past summer for this city, adds warming, growth, EVs and solar, then counts hours above the transformer rating */
 function simulateGrid(p, c, shape, runs, seed) {
-  loadCity(c); const r = rng(seed || 11), Y = 11, peak = [], hrs = [], hot = [], allPeak = []; for (let y = 0; y < Y; y++) { peak.push([]); hrs.push([]); hot.push([]); }
+  loadCity(c); const r = rng(seed || 11), Y = 11, peak = [], hrs = [], hot = [], rev = [], rvh = []; for (let y = 0; y < Y; y++) { peak.push([]); hrs.push([]); hot.push([]); rev.push([]); rvh.push([]); }
   const evE = norm(EV_EVENING), evS = norm(EV_SMART), ev = evE.map((v, h) => v * (1 - p.smart) + evS[h] * p.smart), limit = p.kva * p.pf, base = p.baseKwh, hod = new Array(24).fill(0); let nHod = 0; const pv = p.pvShape;
   for (let k = 0; k < runs; k++) {
     const g = p.growth / 100 + gauss(r) * .008, evEnd = clamp(p.evEnd * Math.exp(gauss(r) * .2), .002, .98), solEnd = clamp(p.solarEnd * Math.exp(gauss(r) * .12), .002, .98), warm = p.warming / 10 * (1 + gauss(r) * .3);
     for (let y = 0; y < Y; y++) {
       const yr = (r() * 25) | 0, evs = logistic(p.evNow, evEnd, y, 10) * p.homes * p.evPerHome, sol = logistic(p.solarNow, solEnd, y, 10) * p.homes * p.solarKw, bat = logistic(Math.max(p.battNow, .002), Math.max(p.battEnd, .002), y, 10) * p.homes * p.battKwh, gr = Math.pow(1 + g, y), ac = p.acKw * p.homes * Math.min(1.6, Math.pow(1 + p.acGrowth / 100, y));
-      let mx = 0, hh = 0, hd = 0, run = 0, carry = 0;
+      let mx = 0, hh = 0, hd = 0, run = 0, carry = 0, back = 0, bh = 0;
       for (let d = 120; d < 273; d++) { let tm = c.H[yr * 365 + d] + warm * y + p.heatShift; if (tm >= c.hot_thr) { hd++; run++; } else run = 0; const soak = Math.min(run, 5) * .02, noise = 1 + gauss(r) * .04, we = (d % 7) >= 5 ? 1 : 0, cl = clamp(.82 + gauss(r) * .14, .25, 1);
         let soc = Math.min(bat * .9, carry); const net = [];
-        for (let h = 0; h < 24; h++) { const t = tm - 11 * (1 - Math.cos((h - 15) / 24 * 2 * Math.PI)) / 2, cool = clamp((t - 24) / 18, 0, 1.15) * (1 + soak); let L = p.homes * base * shape[we][h] * gr * noise + ac * cool * AC_USE[h] * noise + evs * p.evKwh * ev[h]; net.push(L - sol * pv[h] * cl); }
+        for (let h = 0; h < 24; h++) { const t = tm - 11 * (1 - Math.cos((h - 15) / 24 * 2 * Math.PI)) / 2, cool = clamp((t - 24) / 18, 0, 1.15) * (1 + soak); let L = p.homes * base * shape[we][h] * gr * noise + ac * cool * AC_USE[h] * noise + evs * p.evKwh * ev[h] + (p.other ? p.other[h] * gr * noise : 0); net.push(L - sol * pv[h] * cl); }
         for (let h = 0; h < 24; h++) if (net[h] < 0) { const x = Math.min(-net[h], bat * .5, bat * .9 - soc); soc += x; net[h] += x; }
         if (bat > 0 && soc > 0) { let lo = 0, hi = 1e6; for (let q = 0; q < 24; q++) { const mid = (lo + hi) / 2; let e = 0; for (let h = 16; h < 24; h++) e += clamp(net[h] - mid, 0, bat * .5); e > soc * .92 ? lo = mid : hi = mid; } for (let h = 16; h < 24; h++) { const x = clamp(net[h] - hi, 0, bat * .5); net[h] -= x; soc -= x / .92; } }
-        carry = Math.max(0, soc) * .3; for (let h = 0; h < 24; h++) { if (net[h] > mx) mx = net[h]; if (net[h] > limit) { hh++; hod[h]++; nHod++; } } }
-      peak[y].push(mx / limit); hrs[y].push(hh); hot[y].push(hd); }
+        carry = Math.max(0, soc) * .3; for (let h = 0; h < 24; h++) { if (net[h] > mx) mx = net[h]; if (net[h] > limit) { hh++; hod[h]++; nHod++; } if (-net[h] > back) back = -net[h]; if (-net[h] > limit) bh++; } }
+      peak[y].push(mx / limit); hrs[y].push(hh); hot[y].push(hd); rev[y].push(back / limit); rvh[y].push(bh); }
   }
   const qs = (a, q) => { const b = a.slice().sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.floor(q * b.length))]; }, mean = a => sum(a) / a.length;
-  return { years: peak.map((_, y) => ({ y, p10: qs(peak[y], .1), p50: qs(peak[y], .5), p90: qs(peak[y], .9), risk: mean(peak[y].map(v => v > 1 ? 1 : 0)), hours: mean(hrs[y]), h90: qs(hrs[y], .9), hot: mean(hot[y]) })), hod: hod.map(v => nHod ? v / nHod : 0), limit };
+  return { years: peak.map((_, y) => ({ y, p10: qs(peak[y], .1), p50: qs(peak[y], .5), p90: qs(peak[y], .9), risk: mean(peak[y].map(v => v > 1 ? 1 : 0)), hours: mean(hrs[y]), h90: qs(hrs[y], .9), hot: mean(hot[y]), back50: qs(rev[y], .5), back90: qs(rev[y], .9), backRisk: mean(rev[y].map(v => v > 1 ? 1 : 0)), backHours: mean(rvh[y]) })), hod: hod.map(v => nHod ? v / nHod : 0), limit };
 }
 
-const API = { DAYS, MONTH_OF_DAY, DEFAULTS, SLABS, TOU_HOME, INDUSTRY, PEAK_START, isPeak, SHIFTS, AC_USE, EV_EVENING, EV_SMART, RS_W, sum, clamp, norm, curve, logistic, sunAt, clearsky, pvHour, loadCity, pvYear, monthly, homeLoad, coolFactor, coolNeed, bizLoad, simulate, homeBill, bizBill, yearBill, capex, finance, lcoe, optimise, planBattery, dayCost, planAppliances, predictTrees, forecastSun, ghiToPv, simulateGrid, unpack };
+const API = { CROPS, tubewell, homeLoadMonths, makePlace, placeFromWeather, DAYS, MONTH_OF_DAY, DEFAULTS, SLABS, TOU_HOME, INDUSTRY, PEAK_START, isPeak, SHIFTS, AC_USE, EV_EVENING, EV_SMART, RS_W, sum, clamp, norm, curve, logistic, sunAt, clearsky, pvHour, loadCity, pvYear, monthly, homeLoad, coolFactor, coolNeed, bizLoad, simulate, homeBill, bizBill, yearBill, capex, finance, lcoe, optimise, planBattery, dayCost, planAppliances, predictTrees, forecastSun, ghiToPv, simulateGrid, unpack };
 if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.Engine = API;
 })(typeof window !== 'undefined' ? window : globalThis);

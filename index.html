@@ -3,24 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#fbf7ee">
 <title>Suraj Pakistan</title>
-<meta name="claude:search" content="Solar planner for Pakistan. Sizes solar and batteries for a home, factory, shop or farm, forecasts the next day's sunlight and electricity use, plans battery and appliance hours, maps sunlight and heat across the country, and simulates ten years of grid overload. Deep blue interactive site with a 3D map of Pakistan that lights up through the day, sliders and charts. Also known as a solar calculator or smart-grid dashboard.">
+<meta name="claude:search" content="Solar planner for Pakistan. Sizes solar and batteries for a home, factory, shop or farm, forecasts the next day's sunlight and electricity use, plans battery and appliance hours, maps sunlight and heat across the country, and simulates ten years of grid overload. Warm cream and teal interactive site with a 3D map of Pakistan that lights up through the day, sliders and charts. Also known as a solar calculator or smart-grid dashboard.">
 <link rel="stylesheet" href="app/style.css">
 </head>
 <body>
 <header class="top" id="top"><div class="wrap bar">
-  <a class="brand" href="#start"><svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true"><rect x="1" y="1" width="15" height="15" rx="3" fill="#7fe0e2"/><rect x="18" y="1" width="15" height="15" rx="3" fill="#4d78ff"/><rect x="1" y="18" width="15" height="15" rx="3" fill="#4d78ff"/><rect x="18" y="18" width="15" height="15" rx="3" fill="#ffb21a"/></svg><span>Suraj Pakistan</span></a>
+  <a class="brand" href="#start"><svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true"><rect x="1" y="1" width="15" height="15" rx="3" fill="#7fb3a8"/><rect x="18" y="1" width="15" height="15" rx="3" fill="#0d6b66"/><rect x="1" y="18" width="15" height="15" rx="3" fill="#0d6b66"/><rect x="18" y="18" width="15" height="15" rx="3" fill="#f2a516"/></svg><span>Suraj Pakistan</span></a>
   <nav id="nav" aria-label="Main"></nav>
-  <a class="btn sun" id="cta" href="#home">Size my system</a>
+  <a class="btn" id="cta" href="#home">Size my system</a>
+  <button class="lang" id="lang" type="button">اردو</button>
   <button class="burger" id="burger" type="button" aria-expanded="false" aria-controls="sheet" aria-label="Menu"><i></i><i></i></button>
 </div><div class="sheet" id="sheet" hidden></div></header>
 <div class="veil" id="veil"></div>
 <main id="main" tabindex="-1"></main>
 <footer><div class="wrap foot">
   <div><b class="fbrand">Suraj Pakistan</b><p>Solar sizing, forecasting and grid planning for Pakistan. A predictive analytics course project.</p></div>
-  <div><h2>Plan</h2><a href="#home">Home</a><a href="#business">Business and industry</a></div>
-  <div><h2>Grid</h2><a href="#tomorrow">24-hour forecast</a><a href="#pakistan">National solar atlas</a><a href="#future">10-year outlook</a></div>
-  <div><h2>Evidence</h2><a href="#models">Methodology and sources</a><p>Weather from Open-Meteo and NASA POWER, demand from UCI, boundaries from Natural Earth.</p></div>
+  <div><h2>Plan</h2><a href="#home">Home</a><a href="#business">Business and buildings</a><a href="#farm">Farm tube-well</a></div>
+  <div><h2>Grid</h2><a href="#today">Tomorrow at home</a><a href="#tomorrow">Tomorrow on your street</a><a href="#pakistan">National solar atlas</a><a href="#future">10-year outlook</a></div>
+  <div><h2>Evidence</h2><a href="#models">Methodology and sources</a><p>Weather from Open-Meteo and NASA POWER, household demand from PRECON (LUMS), districts from geoBoundaries.</p></div>
   <p class="legal">All results are estimates. Arrange a site survey and a written quotation before buying, and confirm tariffs with your distribution company.</p>
 </div></footer>
 <div id="tip" role="status" aria-live="polite"></div>
@@ -32,6 +34,8 @@
 <script src="app/pages-plan.js"></script>
 <script src="app/pages-grid.js"></script>
 <script src="app/pages-day.js"></script>
+<script src="app/pages-farm.js"></script>
+<script src="app/i18n.js"></script>
 <script src="app/page-start.js"></script>
 <script src="app/main.js"></script>
 </body>

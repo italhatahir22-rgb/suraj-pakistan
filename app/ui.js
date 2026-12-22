@@ -9,7 +9,21 @@ const kw = x => x >= 1000 ? en(x / 1000, 2) + ' MW' : en(x, x < 20 ? 1 : 0) + ' 
 const hour = h => { h = ((h % 24) + 24) % 24; return (h % 12 || 12) + (h < 12 ? 'am' : 'pm'); }, MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'], MONL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('suraj.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('suraj.' + k, JSON.stringify(v)); } catch {} } };
 const A = { ...E_.DEFAULTS, ...store.get('assume', {}) };
-const CITY = window.CITIES.cities, CORE = window.CORE, NAMES = Object.keys(CITY);
+const CORE = window.CORE, CITY0 = window.CITIES.cities, NAMES = Object.keys(CITY0);
+NAMES.forEach(n => CITY0[n].name = n); E_.AC_USE.splice(0, 24, ...CORE.demand.ac_use);           // AC rhythm measured in Lahore homes (PRECON)
+/* places: 34 measured cities, 126 districts (built from the nearest city and their own map square), and any point the user adds */
+const nearTile = (lat, lon) => CORE.grid.tiles.reduce((p, t) => Math.hypot(t[1] - lat, (t[0] - lon) * .87) < Math.hypot(p[1] - lat, (p[0] - lon) * .87) ? t : p);
+const DIST = {}; CORE.districts.forEach(([n, lat, lon, prov, disco, city]) => { if (!CITY0[n]) DIST[n] = { lat, lon, prov, disco, city }; });
+const CUSTOM = store.get('places', {});
+function buildPlace(n) {
+  if (DIST[n]) { const d = DIST[n], b = CITY0[d.city]; return E_.makePlace(b, nearTile(d.lat, d.lon), nearTile(b.lat, b.lon), { name: n, lat: d.lat, lon: d.lon, district: true, disco: d.disco, prov: d.prov }); }
+  const c = CUSTOM[n]; if (c && c.w) { const w = {}; for (const k in c.w) w[k] = c.w[k].split(',').map(Number); return E_.placeFromWeather(w, { name: n, lat: c.lat, lon: c.lon, elev: c.elev, custom: true, country: c.country }); }
+}
+const CITY = new Proxy(CITY0, { get(t, n) { if (n in t) return t[n]; if (typeof n !== 'string') return undefined; const p = buildPlace(n); if (p) { t[n] = p; return p; } return CITY0.Lahore; }, has(t, n) { return n in t || n in DIST || n in CUSTOM; } });
+/* power companies: losses FY2025-26 (Power Division, via The News, Aug 2026); outage hours are only a starting guess */
+const DISCO = { LESCO: ['Lahore Electric', 12.2, 1], GEPCO: ['Gujranwala Electric', 10, 1], FESCO: ['Faisalabad Electric', 8, 1], IESCO: ['Islamabad Electric', 7.9, 1], MEPCO: ['Multan Electric', 12.4, 2], HAZECO: ['Hazara Electric', 15.9, 2], PESCO: ['Peshawar Electric', 40.7, 6], TESCO: ['Tribal Areas Electric', 8.1, 10], HESCO: ['Hyderabad Electric', 25.7, 5], SEPCO: ['Sukkur Electric', 38.5, 7], QESCO: ['Quetta Electric', 60.2, 10], 'K-Electric': ['K-Electric, Karachi', null, 2], AJK: ['AJK Electricity Department', null, 3], GB: ['GB Power Department', null, 6] };
+const CITY_DISCO = Object.fromEntries(CORE.districts.filter(d => CITY0[d[0]]).map(d => [d[0], d[4]])); Object.assign(CITY_DISCO, { Islamabad: 'IESCO', Rawalpindi: 'IESCO', Faisalabad: 'FESCO', Gujranwala: 'GEPCO', Sialkot: 'GEPCO', Gujrat: 'GEPCO', Sargodha: 'FESCO', Jhang: 'FESCO', Multan: 'MEPCO', Bahawalpur: 'MEPCO', 'Rahim Yar Khan': 'MEPCO', 'Dera Ghazi Khan': 'MEPCO', Sahiwal: 'MEPCO', Lahore: 'LESCO', Karachi: 'K-Electric', Hyderabad: 'HESCO', Nawabshah: 'HESCO', Sukkur: 'SEPCO', Larkana: 'SEPCO', Jacobabad: 'SEPCO', Peshawar: 'PESCO', Mardan: 'PESCO', 'Mingora (Swat)': 'PESCO', 'Dera Ismail Khan': 'PESCO', Abbottabad: 'HAZECO', Quetta: 'QESCO', Gwadar: 'QESCO', Turbat: 'QESCO', Khuzdar: 'QESCO', 'Dalbandin (Chagai)': 'QESCO', Muzaffarabad: 'AJK', 'Mirpur (AJK)': 'AJK', Gilgit: 'GB', Skardu: 'GB' });
+const discoOf = n => CITY[n].disco || CITY_DISCO[n] || (CITY[n].custom ? null : 'LESCO');
 const tip = $('#tip');
 function showTip(html, x, y) { tip.innerHTML = html; tip.classList.add('on'); const r = tip.getBoundingClientRect(); tip.style.left = Math.max(6, Math.min(innerWidth - r.width - 6, x + 14)) + 'px'; tip.style.top = (y - r.height - 12 < 4 ? y + 18 : y - r.height - 12) + 'px'; }
 const hideTip = () => tip.classList.remove('on');
@@ -21,7 +35,10 @@ addEventListener('input', e => { if (e.target.type === 'range') paintRange(e.tar
 function field(p, f, S) {
   const id = p + '-' + f.id, v = S[f.id], help = f.help ? `<small>${f.help}</small>` : '';
   if (f.type === 'seg') return `<div class="f"><span class="lab" id="${id}-l">${f.label}</span><div class="seg" role="group" aria-labelledby="${id}-l" data-f="${f.id}">${f.opts.map(o => `<button type="button" data-v="${esc(o[0])}" aria-pressed="${String(v) === String(o[0])}">${o[1]}</button>`).join('')}</div>${help}</div>`;
-  if (f.type === 'select') return `<div class="f"><label for="${id}">${f.label}</label><select id="${id}" data-f="${f.id}">${f.opts.map(o => `<option value="${esc(o[0])}"${String(v) === String(o[0]) ? ' selected' : ''}>${o[1]}</option>`).join('')}</select>${help}</div>`;
+  const op = o => `<option value="${esc(o[0])}"${String(v) === String(o[0]) ? ' selected' : ''}>${o[1]}</option>`;
+  if (f.type === 'select') return `<div class="f"><label for="${id}">${f.label}</label><select id="${id}" data-f="${f.id}">${f.groups ? f.groups().map(([g, os]) => `<optgroup label="${esc(g)}">${os.map(op).join('')}</optgroup>`).join('') : f.opts.map(op).join('')}</select>${help}</div>`;
+  if (f.type === 'months') return `<div class="f"><span class="lab">${f.label}</span><div class="months" data-f="${f.id}">${MON.map((m, i) => `<label>${m}<input type="number" inputmode="numeric" min="0" max="20000" step="10" data-m="${i}" value="${(v || [])[i] ?? ''}"></label>`).join('')}</div>${help}</div>`;
+  if (f.type === 'head') return `<p class="grp">${f.label}</p>`;
   if (f.type === 'number') return `<div class="f"><label for="${id}">${f.label}</label><input type="number" inputmode="decimal" id="${id}" data-f="${f.id}" value="${v}" min="${f.min}" max="${f.max}" step="${f.step || 1}">${help}</div>`;
   if (f.type === 'check') return `<label class="check"><input type="checkbox" id="${id}" data-f="${f.id}"${v ? ' checked' : ''}>${f.label}</label>`;
   return `<div class="f"><label for="${id}">${f.label}<output for="${id}">${f.fmt(v)}</output></label><input type="range" id="${id}" data-f="${f.id}" min="${f.min}" max="${f.max}" step="${f.step || 1}" value="${v}" style="--p:${(v - f.min) / (f.max - f.min) * 100}%">${help}</div>`;
@@ -29,11 +46,15 @@ function field(p, f, S) {
 function bindFields(root, fields, S, key, onchange) {
   const byId = Object.fromEntries(fields.map(f => [f.id, f])); let t; const go = () => { clearTimeout(t); t = setTimeout(() => { store.set(key, S); onchange(); }, 60); };
   root.addEventListener('input', e => { const el = e.target.closest('[data-f]'), f = el && byId[el.dataset.f]; if (!f || el.classList.contains('seg')) return;
+    if (f.type === 'months') { const i = e.target.dataset.m; if (i == null) return; const a = (S[f.id] || new Array(12).fill(0)).slice(); a[+i] = Math.max(0, +e.target.value || 0); S[f.id] = a; go(); return; }
+    if (f.type === 'select' && el.value === '__add') { addPlace(name => { S[f.id] = name; store.set(key, S); root.querySelectorAll('select[data-f=city]').forEach(x => x.innerHTML = cityField.groups().map(([g, os]) => `<optgroup label="${esc(g)}">${os.map(o => `<option value="${esc(o[0])}"${o[0] === name ? ' selected' : ''}>${o[1]}</option>`).join('')}</optgroup>`).join('')); onchange(); }, () => { el.value = S[f.id]; }); return; }
     if (f.type === 'check') S[f.id] = el.checked; else if (f.type === 'select') S[f.id] = f.num ? +el.value : el.value; else { if (el.value === '' || isNaN(+el.value)) return; S[f.id] = E_.clamp(+el.value, f.min, f.max); }
     if (f.fmt) el.parentNode.querySelector('output').textContent = f.fmt(S[f.id]); go(); });
   root.addEventListener('click', e => { const b = e.target.closest('.seg[data-f] button'); if (!b) return; const s = b.parentNode, f = byId[s.dataset.f]; if (!f) return; $$('button', s).forEach(x => x.setAttribute('aria-pressed', x === b)); S[f.id] = f.num ? +b.dataset.v : b.dataset.v; go(); });
 }
-const cityField = { id: 'city', type: 'select', label: 'City or nearest city', opts: NAMES.slice().sort().map(n => [n, n]) };
+const placeOpts = () => [['Cities with measured weather', NAMES.slice().sort().map(n => [n, n])], ['Districts', Object.keys(DIST).sort().map(n => [n, n])], ...(Object.keys(CUSTOM).length ? [['Your places', Object.keys(CUSTOM).map(n => [n, n])]] : []), ['Outside this list', [['__add', 'Add a place by coordinates\u2026']]]];
+const cityField = { id: 'city', type: 'select', label: 'City or district', groups: placeOpts, help: '' };
+const cityOnly = { id: 'city', type: 'select', label: 'City or district', groups: () => placeOpts().slice(0, 2) };
 
 /* ---- charts ----
    chart(el, {x:[labels], series:[{name,type:'line'|'bar'|'area'|'band',data,lo,hi,color,dash}], fmt, height, unit, every, mark}) */
@@ -48,6 +69,7 @@ function chart(box, o) {
   st.draw = () => {
     const W = Math.max(240, svg.clientWidth || 600), H = o.height || 260; st.w = W; const bars = o.series.filter(s => s.type === 'bar'), stack = o.stack !== false; let lo = o.min ?? 0, hi = o.max ?? 0;
     for (let i = 0; i < n; i++) { let p = 0, m = 0; for (const s of o.series) { if (s.type === 'band') { hi = Math.max(hi, s.hi[i]); lo = Math.min(lo, s.lo[i]); continue; } const v = s.data[i]; if (v == null) continue; if (s.type === 'bar' && stack) v >= 0 ? p += v : m += v; else { hi = Math.max(hi, v); lo = Math.min(lo, v); } } hi = Math.max(hi, p); lo = Math.min(lo, m); }
+    const refOn = o.ref != null && o.ref <= hi * 1.6; if (refOn) hi = Math.max(hi, o.ref * 1.04);
     if (o.max == null) hi *= n <= 4 ? 1.13 : 1.06; if (lo < 0 && o.min == null) lo *= 1.08; if (hi === lo) hi = lo + 1; const tk = ticks(lo, hi, 4), tl = tk.map(v => o.yfmt ? o.yfmt(v) : fmt(v)), L = Math.max(...tl.map(t => t.length)) * 7.2 + 12, R = o.right || 8, T = 12, B = 28, X = bars.length || o.slot, iw = W - L - R, ih = H - T - B;
     const px = i => X ? L + iw * (i + .5) / n : L + iw * i / Math.max(1, n - 1), py = v => T + ih * (1 - (v - lo) / (hi - lo)); let g = '';
     tk.forEach((v, i) => g += `<line x1="${L}" x2="${W - R}" y1="${py(v)}" y2="${py(v)}" stroke="var(${v === 0 ? '--soft' : '--line'})" stroke-width="${v === 0 ? 1.2 : 1}"/><text x="${L - 8}" y="${py(v) + 4.5}" text-anchor="end">${tl[i]}</text>`);
@@ -59,7 +81,7 @@ function chart(box, o) {
     if (bars.length) { const slot = iw / n, bw = Math.min(n <= 4 ? 96 : stack ? 34 : 46, slot * (n > 20 ? .78 : .66)), k = stack ? 1 : bars.length; for (let i = 0; i < n; i++) { let p = 0, m = 0; bars.forEach((s, j) => { const v = s.data[i]; if (!v) return; let a, b; if (stack) { if (v >= 0) { a = p; p += v; b = p; } else { b = m; m += v; a = m; } } else { a = Math.min(0, v); b = Math.max(0, v); }
       const y1 = py(b), y0 = py(a), h = Math.max(.8, y0 - y1 - (stack && bars.length > 1 ? 1.5 : 0)), w = Math.max(1, stack ? bw : bw / k - 2), x = stack ? px(i) - bw / 2 : px(i) - bw / 2 + j * (bw / k) + 1; g += `<rect x="${x.toFixed(1)}" y="${y1.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${Math.min(2.5, w / 4)}" fill="${css((s.colors && s.colors[i]) || s.color)}"/>`; if (n <= 4 && bars.length === 1) g += `<text class="l" x="${px(i)}" y="${(y1 - 6).toFixed(1)}" text-anchor="middle">${fmt(v)}</text>`; }); } }
     for (const s of o.series) if (s.type === 'line') { g += `<path d="${path(s.data)}" fill="none" stroke="${css(s.color)}" stroke-width="${s.w || 2.4}" stroke-linejoin="round" ${s.dash ? 'stroke-dasharray="5 5"' : ''}/>`; if (s.end) g += `<text class="l" x="${px(n - 1) + 6}" y="${py(s.data[n - 1]) + 4}">${s.end}</text>`; }
-    if (o.ref != null) g += `<line x1="${L}" x2="${W - R}" y1="${py(o.ref)}" y2="${py(o.ref)}" stroke="var(--c-red)" stroke-width="1.6" stroke-dasharray="6 4"/><text x="${L + 6}" y="${py(o.ref) - 6}" style="fill:var(--c-red)">${o.refLabel || ''}</text>`;
+    if (refOn) g += `<line x1="${L}" x2="${W - R}" y1="${py(o.ref)}" y2="${py(o.ref)}" stroke="var(--c-red)" stroke-width="1.6" stroke-dasharray="6 4"/><text x="${L + 6}" y="${py(o.ref) - 6}" style="fill:var(--c-red)">${o.refLabel || ''}</text>`;
     if (o.mark != null && o.mark >= 0) { const s = o.series[o.markSeries || 0], v = s.data[o.mark]; g += `<circle cx="${px(o.mark)}" cy="${py(v)}" r="6" fill="var(--sun)" stroke="var(--ink)" stroke-width="2"/><text class="l" x="${px(o.mark)}" y="${py(v) - 13}" text-anchor="${o.mark > n * .75 ? 'end' : o.mark < n * .2 ? 'start' : 'middle'}">${o.markLabel || ''}</text>`; }
     g += `<line class="cx" y1="${T}" y2="${T + ih}" stroke="var(--ink)" stroke-width="1" opacity="0"/>`; svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('height', H); svg.innerHTML = g;
     const cx = $('.cx', svg); svg.onpointermove = e => { const r = svg.getBoundingClientRect(), x = e.clientX - r.left, i = E_.clamp(X ? Math.floor((x - L) / iw * n) : Math.round((x - L) / iw * (n - 1)), 0, n - 1); cx.setAttribute('x1', px(i)); cx.setAttribute('x2', px(i)); cx.setAttribute('opacity', X ? 0 : .5);
@@ -70,9 +92,30 @@ function chart(box, o) {
 /* colour ramps */
 const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t)), hx = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const ramp = cs => { const c = cs.map(hx); return t => { t = E_.clamp(t, 0, 1) * (c.length - 1); const i = Math.min(c.length - 2, t | 0); return 'rgb(' + mix(c[i], c[i + 1], t - i).join(',') + ')'; }; };
-const R_SUN = ['#fff3c4', '#ffd15c', '#f59b1c', '#c65a10', '#7a2a0c'], R_HEAT = ['#fde6dc', '#f4a98e', '#e0604c', '#b02330', '#640c22'], R_PV = ['#dcf4f2', '#8fd5d6', '#35a6b4', '#12708f', '#0b3b66'], R_PICK = ['#e6ebfb', '#a9bbf5', '#5f7fe6', '#1d43c6', '#0d226e'];
+const R_SUN = ['#fff3c4', '#ffd15c', '#f59b1c', '#c65a10', '#7a2a0c'], R_HEAT = ['#fde6dc', '#f4a98e', '#e0604c', '#b02330', '#640c22'], R_PV = ['#e2f2ee', '#a3d6cb', '#4fa79a', '#167268', '#0b3f3a'], R_PICK = ['#eef5e4', '#c3e0a8', '#7fbf6a', '#3d8a4f', '#1d4d27'], R_LOSS = ['#f3efe6', '#f2d49b', '#e8a15a', '#c2462e', '#7d1f16'];
 const gradient = r => `linear-gradient(90deg,${r.join(',')})`;
 /* map drawing */
 const MAPW = 760, MX = lo => (lo - 60.6) / 17.2 * MAPW, MAPH = 17.2 && Math.round(MAPW * 14 / 17.2 * 1.16), MY = la => (37.3 - la) / 14 * MAPH;
 const outline = (sw = 1.2, col = 'var(--soft)') => Object.entries(CORE.provinces).map(([n, ps]) => ps.map(r => `<path d="${r.map((p, i) => (i ? 'L' : 'M') + MX(p[0]).toFixed(1) + ' ' + MY(p[1]).toFixed(1)).join('')}Z" fill="none" stroke="${col}" stroke-width="${sw}" ${n === 'Azad Kashmir' || n === 'Gilgit-Baltistan' ? '' : ''}stroke-linejoin="round"/>`).join('')).join('');
 function tileMap(colour, opts = {}) { const s = CORE.grid.step, w = MAPW * s / 17.2 - 2, h = MAPH * s / 14 - 2; return CORE.grid.tiles.map((t, i) => `<rect data-i="${i}" x="${(MX(t[0] - s / 2) + 1).toFixed(1)}" y="${(MY(t[1] + s / 2) + 1).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${colour(t, i)}"/>`).join(''); }
+
+/* add a place anywhere: a year of weather from Open-Meteo, saved on this device */
+function addPlace(done, cancel) {
+  const d = document.createElement('dialog'); d.className = 'card'; d.style.cssText = 'max-width:440px;border:1px solid var(--line);padding:26px';
+  d.innerHTML = `<form method="dialog" style="display:grid;gap:14px"><h3>Add a place by coordinates</h3><p class="note">Works anywhere, for example in India, Bangladesh or Afghanistan. The app downloads a year of hourly weather (2025) from Open-Meteo, so you need the internet. Outside Pakistan, enter your own price per unit; results then show in that currency, marked Rs.</p>
+  <div class="f"><label for="ap-n">Name</label><input type="text" id="ap-n" required maxlength="40" placeholder="Delhi"></div><div class="row" style="flex-wrap:nowrap"><div class="f" style="flex:1"><label for="ap-la">Latitude</label><input type="number" id="ap-la" step="0.01" min="-60" max="70" required placeholder="28.61"></div><div class="f" style="flex:1"><label for="ap-lo">Longitude</label><input type="number" id="ap-lo" step="0.01" min="-180" max="180" required placeholder="77.21"></div></div>
+  <p class="note" id="ap-msg" role="status"></p><div class="row"><button class="btn" value="ok" id="ap-go">Download and add</button><button class="btn ghost" value="cancel" formnovalidate>Cancel</button></div></form>`;
+  document.body.append(d); d.showModal(); let added = false;
+  d.querySelector('#ap-go').onclick = async e => { e.preventDefault(); const n = d.querySelector('#ap-n').value.trim().replace(/[<>"]/g, ''), la = +d.querySelector('#ap-la').value, lo = +d.querySelector('#ap-lo').value, msg = d.querySelector('#ap-msg');
+    if (!n || isNaN(la) || isNaN(lo) || CITY0[n] || DIST[n]) { msg.textContent = 'Give a new name and both coordinates.'; return; } msg.textContent = 'Downloading a year of weather\u2026';
+    try { const r = await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${la}&longitude=${lo}&start_date=2025-01-01&end_date=2025-12-31&hourly=shortwave_radiation,direct_normal_irradiance,temperature_2m,cloud_cover,relative_humidity_2m&timezone=Asia%2FKarachi`), j = await r.json(); if (!j.hourly) throw 0; const h = j.hourly, w = {};
+      for (const k of ['shortwave_radiation', 'direct_normal_irradiance', 'temperature_2m', 'cloud_cover', 'relative_humidity_2m']) w[k] = h[k].slice(0, 8760).map(v => v == null ? '' : Math.round(v * (k === 'temperature_2m' ? 10 : 1)) / (k === 'temperature_2m' ? 10 : 1)).join(',');
+      const inPk = la > 23.5 && la < 37.2 && lo > 60.8 && lo < 77.9; CUSTOM[n] = { lat: la, lon: lo, elev: j.elevation, country: inPk ? 'PK' : 'other', w }; store.set('places', CUSTOM); added = true; d.close(); d.remove(); done(n);
+    } catch { msg.textContent = 'The weather could not be downloaded. Check the internet connection and try again.'; } };
+  d.addEventListener('close', () => { if (!added) { d.remove(); cancel?.(); } });
+}
+/* share links: the page's settings travel in the address after a question mark */
+const shareLink = k => { const S = PAGES[k].S, o = {}; for (const [a, b] of Object.entries(S)) if (typeof b !== 'object' || Array.isArray(b)) o[a] = b; return location.href.split('#')[0] + '#' + k + '?s=' + btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/=+$/, ''); };
+async function copyLink(btn, k) { const u = shareLink(k); try { await navigator.clipboard.writeText(u); btn.textContent = 'Link copied'; } catch { prompt('Copy this link', u); } setTimeout(() => btn.textContent = 'Copy share link', 1800); }
+const shareRow = k => `<div class="row noprint"><button class="btn line" type="button" data-share="${k}">Copy share link</button><a class="btn line" href="#report?for=${k}">Open printable report</a></div>`;
+document.addEventListener('click', e => { const b = e.target.closest('[data-share]'); if (b) copyLink(b, b.dataset.share); });
