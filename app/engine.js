@@ -115,6 +115,11 @@ function tubewell(q) {
 }
 /* cooling units per degree for the same home, used for a single forecast day */
 function coolFactor(c, winterUnits, summerUnits, acUse) { loadCity(c); const use = acUse || AC_USE; let j = 0; for (let i = 151 * 24; i < 243 * 24; i++) j += coolNeed(c.T[i], c.R[i]) * use[i % 24]; return j > 0 ? Math.max(0, summerUnits - winterUnits) * 3 / j : 0; }
+/* tomorrow's hourly use for a home that knows one winter and one summer bill (units a month). Linear by hour, trained on 31 Lahore homes; see models/train_demand_v3.py */
+function billDay(M, winter, summer, temp, rh, temp0, rh0, weekend) {
+  const w = winter / 730, e = Math.max(0, summer - winter) / 730, CN = M.cool_norm, C = M.coef, cl = temp.map((t, h) => coolNeed(t, rh[h])), dc = sum(cl) / CN / 24, yc = sum(temp0.map((t, h) => coolNeed(t, rh0[h]))) / CN / 24, cold = Math.max(0, 16 - sum(temp) / 24) / 6, we = weekend ? 1 : 0;
+  return cl.map((c, h) => Math.max(.02 * w, w * (C[0][h] + we * C[1][h] + cold * C[2][h]) + e * (C[3][h] * c / CN + C[4][h] * dc + C[5][h] * yc + C[6][h] * dc * we)));
+}
 const SHIFTS = {
   day: { name: 'One shift, 8am to 5pm', f: h => h >= 8 && h < 17 ? 1 : .12 },
   two: { name: 'Two shifts, 6am to 10pm', f: h => h >= 6 && h < 22 ? 1 : .15 },
@@ -214,10 +219,11 @@ function optimise(q) {
 
 /* ---------- day plan: best battery schedule by dynamic programming ---------- */
 /* flat > 0 adds a small cost to high grid pull, so charging spreads out and the peak drops */
-function planBattery(load, pv, price, buyback, batt, rateKw, soc0, gridCharge, flat) {
+/* endValue: what a stored unit is worth at midnight. Given, the battery may finish the day lower than it began, because the charge is priced */
+function planBattery(load, pv, price, buyback, batt, rateKw, soc0, gridCharge, flat, endValue) {
   const cap = batt * .9, N = 60, st = cap / N, eff = Math.sqrt(.92), H = load.length, INF = 1e15; if (batt <= 0) return null;
   const R = Math.max(1, Math.round(rateKw / st)), top = Math.max(...load, 1e-6), cost = (h, g) => g >= 0 ? g * price[h] : g * buyback; let V = new Float64Array(N + 1), start = clamp(Math.round(soc0 / st), 0, N);
-  for (let s = 0; s <= N; s++) V[s] = s >= start ? -(s - start) * st * eff * buyback : INF;              // finish with at least the charge it started with
+  for (let s = 0; s <= N; s++) V[s] = endValue != null ? -(s - start) * st * eff * endValue : s >= start ? -(s - start) * st * eff * buyback : INF;              // finish with at least the charge it started with
   const act = []; for (let h = H - 1; h >= 0; h--) { const W = new Float64Array(N + 1).fill(INF), a = new Int16Array(N + 1);
     for (let s = 0; s <= N; s++) for (let d = -Math.min(R, s); d <= Math.min(R, N - s); d++) { if (V[s + d] >= INF) continue;
       const e = d * st, ac = d >= 0 ? e / eff : e * eff, g = load[h] - pv[h] + ac; if (d > 0 && !gridCharge && ac > Math.max(0, pv[h] - load[h]) + 1e-9) continue; if (d < 0 && g < -1e-9 && load[h] - pv[h] + ac < Math.min(0, load[h] - pv[h]) - 1e-9) continue;
@@ -226,6 +232,12 @@ function planBattery(load, pv, price, buyback, batt, rateKw, soc0, gridCharge, f
   let s = start; const out = { b: [], soc: [], grid: [], cost: 0 };
   for (let h = 0; h < H; h++) { const d = act[h][s], e = d * st, ac = d >= 0 ? e / eff : e * eff, g = load[h] - pv[h] + ac; s += d; out.b.push(ac); out.soc.push(s * st); out.grid.push(g); out.cost += cost(h, g); }
   out.endGain = (s - start) * st; return out;
+}
+/* an ordinary hybrid inverter: stores spare sun as it comes and gives it back as soon as the sun is not enough. No forecast, no clock */
+function plainInverter(load, pv, batt, rateKw, soc0, cut) {
+  const cap = batt * .9, eff = Math.sqrt(.92); let soc = soc0; const out = { b: [], soc: [], grid: [] };
+  for (let h = 0; h < load.length; h++) { const n = load[h] - pv[h]; let b = 0; if (n < 0) { b = Math.min(-n, rateKw, (cap - soc) / eff); soc += b * eff; } else { const x = Math.min(n, rateKw, soc * eff); soc -= x / eff; b = -x; } out.b.push(b); out.soc.push(soc); out.grid.push(n + b); }
+  return out;
 }
 const dayCost = (load, pv, price, bb) => { let c = 0; for (let h = 0; h < load.length; h++) { const g = load[h] - pv[h]; c += g >= 0 ? g * price[h] : g * bb; } return c; };
 /* put each appliance in the cheapest allowed window, biggest first */
@@ -284,6 +296,6 @@ function simulateGrid(p, c, shape, runs, seed) {
   return { years: peak.map((_, y) => ({ y, p10: qs(peak[y], .1), p50: qs(peak[y], .5), p90: qs(peak[y], .9), risk: mean(peak[y].map(v => v > 1 ? 1 : 0)), hours: mean(hrs[y]), h90: qs(hrs[y], .9), hot: mean(hot[y]), back50: qs(rev[y], .5), back90: qs(rev[y], .9), backRisk: mean(rev[y].map(v => v > 1 ? 1 : 0)), backHours: mean(rvh[y]) })), hod: hod.map(v => nHod ? v / nHod : 0), limit };
 }
 
-const API = { CROPS, tubewell, homeLoadMonths, makePlace, placeFromWeather, DAYS, MONTH_OF_DAY, DEFAULTS, SLABS, TOU_HOME, INDUSTRY, PEAK_START, isPeak, SHIFTS, AC_USE, EV_EVENING, EV_SMART, RS_W, sum, clamp, norm, curve, logistic, sunAt, clearsky, pvHour, loadCity, pvYear, monthly, homeLoad, coolFactor, coolNeed, bizLoad, simulate, homeBill, bizBill, yearBill, capex, finance, lcoe, optimise, planBattery, dayCost, planAppliances, predictTrees, forecastSun, ghiToPv, simulateGrid, unpack };
+const API = { billDay, CROPS, tubewell, homeLoadMonths, makePlace, placeFromWeather, DAYS, MONTH_OF_DAY, DEFAULTS, SLABS, TOU_HOME, INDUSTRY, PEAK_START, isPeak, SHIFTS, AC_USE, EV_EVENING, EV_SMART, RS_W, sum, clamp, norm, curve, logistic, sunAt, clearsky, pvHour, loadCity, pvYear, monthly, homeLoad, coolFactor, coolNeed, bizLoad, simulate, homeBill, bizBill, yearBill, capex, finance, lcoe, optimise, planBattery, plainInverter, dayCost, planAppliances, predictTrees, forecastSun, ghiToPv, simulateGrid, unpack };
 if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.Engine = API;
 })(typeof window !== 'undefined' ? window : globalThis);
